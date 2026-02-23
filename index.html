@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SafeGuard Pro | Real-Time AI</title>
+    <!-- Подключаем библиотеку Roboflow для запуска YOLO на процессоре устройства -->
+    <script src="https://cdn.roboflow.com/0.2.26/roboflow.js"></script>
+    <style>
+        :root { --p: #3b82f6; --bg: #0f172a; --s: #22c55e; --d: #ef4444; }
+        body { font-family: system-ui, sans-serif; background: var(--bg); color: white; margin: 0; display: flex; flex-direction: column; align-items: center; min-height: 100vh; }
+        .container { width: 100%; max-width: 640px; padding: 20px; box-sizing: border-box; }
+        .header { text-align: center; margin-bottom: 20px; }
+        h1 { font-size: 1.5rem; color: var(--p); margin: 0; }
+        
+        #video-container { position: relative; width: 100%; aspect-ratio: 4/3; background: #000; border-radius: 15px; overflow: hidden; border: 3px solid #334155; }
+        video, canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; }
+        
+        .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 20px; }
+        .btn { padding: 15px; border: none; border-radius: 12px; font-weight: bold; color: white; cursor: pointer; font-size: 0.9rem; }
+        .btn-start { background: var(--p); }
+        .btn-flip { background: #64748b; }
+        
+        #status { margin-top: 15px; font-size: 0.8rem; color: #94a3b8; text-align: center; }
+        .alert-box { margin-top: 10px; padding: 10px; border-radius: 8px; font-weight: bold; display: none; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div class="header">
+        <h1>🛡️ SafeGuard ИИ</h1>
+        <div id="status">Инициализация нейросети YOLOv8...</div>
+    </div>
+
+    <div id="video-container">
+        <video id="video" autoplay muted playsinline></video>
+        <canvas id="canvas"></canvas>
+    </div>
+
+    <div id="violation-alert" class="alert-box"></div>
+
+    <div class="controls">
+        <button class="btn btn-start" onclick="toggleCamera()">🎥 ВКЛ / ВЫКЛ</button>
+        <button class="btn btn-flip" onclick="switchCamera()">🔄 СМЕНИТЬ КАМЕРУ</button>
+    </div>
+    
+    <div style="margin-top: 20px; font-size: 0.7rem; color: #475569; text-align: center;">
+        Обработка: Процессор устройства (Client-side GPU/CPU)<br>
+        Модель: YOLOv8 Construction Safety
+    </div>
+</div>
+
+<script>
+    let model;
+    let isVideoRunning = false;
+    let currentFacingMode = "environment"; // Начинаем с основной камеры
+    const video = document.getElementById('video');
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    const status = document.getElementById('status');
+    const alertBox = document.getElementById('violation-alert');
+
+    // 1. ЗАГРУЗКА МОДЕЛИ В БРАУЗЕР
+    async function loadModel() {
+        try {
+            roboflow.auth({
+                publishable_key: "rf_0S9uB0A9P0XvP6Y8p3Y5" // Тестовый ключ (YOLOv8)
+            }).load({
+                model: "construction-site-safety",
+                version: 4
+            }).then(m => {
+                model = m;
+                status.innerText = "СИСТЕМА ГОТОВА. Используется мощь вашего устройства.";
+                status.style.color = "#22c55e";
+            });
+        } catch (e) {
+            status.innerText = "Ошибка загрузки. Нужен HTTPS (GitHub Pages).";
+        }
+    }
+
+    // 2. ЗАПУСК ВИДЕО
+    async function startCamera() {
+        const constraints = {
+            video: { facingMode: currentFacingMode, width: 640, height: 480 }
+        };
+        try {
+            const stream = await navigator.mediaDevices.getUserMedia(constraints);
+            video.srcObject = stream;
+            isVideoRunning = true;
+            detect();
+        } catch (err) {
+            alert("Нет доступа к камере");
+        }
+    }
+
+    function toggleCamera() {
+        if (isVideoRunning) {
+            video.srcObject.getTracks().forEach(track => track.stop());
+            isVideoRunning = false;
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+        } else {
+            startCamera();
+        }
+    }
+
+    function switchCamera() {
+        currentFacingMode = currentFacingMode === "user" ? "environment" : "user";
+        if (isVideoRunning) {
+            toggleCamera();
+            startCamera();
+        }
+    }
+
+    // 3. РЕАЛЬНОЕ ВРЕМЯ (30 FPS)
+    async function detect() {
+        if (!isVideoRunning || !model) return;
+
+        // Запуск нейросети прямо в браузере
+        const predictions = await model.detect(video);
+        
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        
+        let foundViolations = 0;
+
+        predictions.forEach(p => {
+            // Порог 0.65 чтобы не путать шапку с каской
+            if (p.confidence > 0.65) {
+                const label = p.class.toLowerCase();
+                const isViolation = label.includes("no-") || label === "person";
+                
+                let color = isViolation ? "#ef4444" : "#22c55e";
+                if (label === "person") color = "#3b82f6";
+                if (isViolation && label !== "person") foundViolations++;
+
+                // Рисуем рамку
+                ctx.strokeStyle = color;
+                ctx.lineWidth = 4;
+                ctx.strokeRect(p.x - p.width/2, p.y - p.height/2, p.width, p.height);
+
+                // Рисуем текст
+                ctx.fillStyle = color;
+                ctx.font = "bold 14px sans-serif";
+                ctx.fillText(`${p.class.toUpperCase()}`, p.x - p.width/2, p.y - p.height/2 - 5);
+            }
+        });
+
+        // Визуальное предупреждение
+        if (foundViolations > 0) {
+            alertBox.style.display = "block";
+            alertBox.style.backgroundColor = "rgba(239, 68, 68, 0.2)";
+            alertBox.style.color = "#ef4444";
+            alertBox.innerText = `⚠️ НАРУШЕНИЕ: ОБЪЕКТ БЕЗ СИЗ`;
+        } else {
+            alertBox.style.display = "none";
+        }
+
+        requestAnimationFrame(detect);
+    }
+
+    loadModel();
+</script>
+</body>
+</html>
